@@ -1,1 +1,1 @@
-# 932402.Bayramov.Zaur.OC-UNIX
+# 932402.Bayramov.Zaur.OC&UNIX
