@@ -1,37 +1,4 @@
 #!/bin/sh
-#
-# build.sh — сборка одиночного исходного файла (C, C++ или TeX)
-# во временном каталоге.
-#
-# Использование:
-#     build.sh [-h] ИСХОДНЫЙ_ФАЙЛ
-#
-# Имя конечного файла берётся из комментария с ключевым словом Output:
-#     C/C++:  // Output: hello      или   /* Output: hello */
-#     TeX:    % Output: report.pdf
-# Используется первое найденное вхождение. Конечный файл кладётся
-# рядом с исходным.
-#
-# Тип исходника определяется по расширению:
-#     .c                        -> ${CC:-cc}
-#     .cc .cpp .cxx .c++ .C     -> ${CXX:-c++}
-#     .tex                      -> ${TEX:-pdflatex} (два прохода)
-# Дополнительные флаги: CFLAGS, CXXFLAGS, LDFLAGS (берутся из окружения).
-#
-# Коды завершения:
-#     0    успешная сборка
-#     1    неверные аргументы
-#     2    исходный файл не найден или недоступен для чтения
-#     3    неизвестный тип исходного файла
-#     4    нет комментария Output: или имя в нём недопустимо
-#     5    компилятор не найден
-#     6    не удалось создать временный каталог (mktemp)
-#     7    ошибка компиляции
-#     8    не удалось поместить результат рядом с исходником
-#     128+N  работа прервана сигналом N (HUP=129, INT=130, QUIT=131, TERM=143)
-#
-# Временный каталог удаляется при любом исходе, кроме SIGKILL,
-# который перехватить невозможно.
 
 set -u
 
@@ -48,7 +15,7 @@ prog=${0##*/}
 tmpdir=
 child=
 
-# Сообщение в stderr (дескриптор 2) и выход с заданным кодом.
+
 die() {
     code=$1
     shift
@@ -60,8 +27,7 @@ usage() {
     printf 'Использование: %s [-h] ИСХОДНЫЙ_ФАЙЛ\n' "$prog"
 }
 
-# Удаление временного каталога. Вызывается из ловушки EXIT,
-# поэтому срабатывает при любом нормальном завершении скрипта.
+
 cleanup() {
     if [ -n "$child" ]; then
         kill -s TERM "$child" 2>/dev/null
@@ -74,9 +40,7 @@ cleanup() {
     tmpdir=
 }
 
-# Обработчик сигнала: прибрать за собой и выйти с кодом 128+N.
-# exit внутри ловушки запускает ловушку EXIT, cleanup повторно
-# безопасен (tmpdir уже пуст).
+
 on_signal() {
     cleanup
     exit $((128 + $1))
@@ -89,9 +53,7 @@ trap 'on_signal 3'  QUIT
 trap 'on_signal 13' PIPE
 trap 'on_signal 15' TERM
 
-# Запуск команды в фоне с ожиданием через wait. Пока скрипт ждёт
-# в wait, ловушка срабатывает сразу при приходе сигнала, а не после
-# завершения компилятора; cleanup затем завершает и сам компилятор.
+
 run() {
     "$@" &
     child=$!
@@ -101,8 +63,7 @@ run() {
     return "$status"
 }
 
-# Поиск имени конечного файла в комментарии Output:.
-# $1 — тип исходника (c, cxx, tex), $2 — путь к исходнику.
+
 find_output() {
     awk -v kind="$1" '
     {
@@ -120,7 +81,7 @@ find_output() {
     }' "$2"
 }
 
-# ---------- Разбор аргументов ----------
+
 
 while getopts h opt; do
     case $opt in
@@ -135,13 +96,13 @@ shift $((OPTIND - 1))
 [ -f "$1" ] || die "$E_NOSRC" "нет такого файла: $1"
 [ -r "$1" ] || die "$E_NOSRC" "нет прав на чтение: $1"
 
-# Абсолютные пути: сборка идёт в другом каталоге.
+
 srcdir=$(cd -- "$(dirname -- "$1")" && pwd -P) ||
     die "$E_NOSRC" "не удалось определить каталог файла: $1"
 srcname=$(basename -- "$1")
 src=$srcdir/$srcname
 
-# ---------- Тип исходника ----------
+
 
 case $srcname in
     *.c)                                 kind=c   ;;
@@ -159,7 +120,7 @@ esac
 command -v "$compiler" >/dev/null 2>&1 ||
     die "$E_NOCC" "компилятор не найден: $compiler"
 
-# ---------- Имя конечного файла ----------
+
 
 output=$(find_output "$kind" "$src")
 
@@ -173,37 +134,35 @@ esac
 [ "$output" != "$srcname" ] ||
     die "$E_NOOUT" "имя в Output: совпадает с исходным файлом: $output"
 
-# ---------- Временный каталог ----------
+
 
 tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/build.XXXXXX") ||
     die "$E_TMP" "не удалось создать временный каталог"
 
-# Промежуточные файлы компилятора (cc1, as и т. п. пишут в $TMPDIR)
-# тоже окажутся во временном каталоге и будут удалены вместе с ним.
+
 TMPDIR=$tmpdir
 export TMPDIR
 
 cd -- "$tmpdir" || die "$E_TMP" "не удалось перейти в $tmpdir"
 
-# ---------- Сборка ----------
+
 
 case $kind in
     c)
-        # shellcheck disable=SC2086 # флаги намеренно разбиваются на слова
+        
         run "$compiler" ${CFLAGS-} -o "$tmpdir/result" "$src" ${LDFLAGS-} ||
             die "$E_BUILD" "ошибка компиляции: $srcname"
         ;;
     cxx)
-        # shellcheck disable=SC2086
+       
         run "$compiler" ${CXXFLAGS-} -o "$tmpdir/result" "$src" ${LDFLAGS-} ||
             die "$E_BUILD" "ошибка компиляции: $srcname"
         ;;
     tex)
-        # \input и \includegraphics ищутся рядом с исходником.
+       
         TEXINPUTS=$srcdir:${TEXINPUTS-}
         export TEXINPUTS
-        # Два прохода нужны для оглавления и перекрёстных ссылок.
-        # .aux, .log, .toc и прочее остаются во временном каталоге.
+        
         for pass in 1 2; do
             run "$compiler" -interaction=nonstopmode -halt-on-error \
                 -jobname=result -output-directory="$tmpdir" "$src" \
@@ -219,7 +178,7 @@ esac
 
 [ -f "$tmpdir/result" ] || die "$E_BUILD" "компилятор не создал конечный файл"
 
-# ---------- Результат рядом с исходником ----------
+
 
 mv -f -- "$tmpdir/result" "$srcdir/$output" ||
     die "$E_INSTALL" "не удалось записать $srcdir/$output"
