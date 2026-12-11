@@ -1,187 +1,50 @@
 #!/bin/sh
-
 set -u
+tmp= child=
 
-E_USAGE=1
-E_NOSRC=2
-E_TYPE=3
-E_NOOUT=4
-E_NOCC=5
-E_TMP=6
-E_BUILD=7
-E_INSTALL=8
-
-prog=${0##*/}
-tmpdir=
-child=
-
-
-die() {
-    code=$1
-    shift
-    printf '%s: %s\n' "$prog" "$*" >&2
-    exit "$code"
-}
-
-usage() {
-    printf 'Использование: %s [-h] ИСХОДНЫЙ_ФАЙЛ\n' "$prog"
-}
-
+die() { code=$1; shift; echo "${0##*/}: $*" >&2; exit "$code"; }
 
 cleanup() {
-    if [ -n "$child" ]; then
-        kill -s TERM "$child" 2>/dev/null
-        wait "$child" 2>/dev/null
-        child=
-    fi
-    if [ -n "$tmpdir" ] && [ -d "$tmpdir" ]; then
-        rm -rf -- "$tmpdir"
-    fi
-    tmpdir=
-}
-
-
-on_signal() {
-    cleanup
-    exit $((128 + $1))
+    [ -n "$child" ] && kill "$child" 2>/dev/null && wait "$child"
+    [ -n "$tmp" ] && rm -rf -- "$tmp"
+    tmp=
 }
 
 trap cleanup EXIT
-trap 'on_signal 1'  HUP
-trap 'on_signal 2'  INT
-trap 'on_signal 3'  QUIT
-trap 'on_signal 13' PIPE
-trap 'on_signal 15' TERM
-
-
-run() {
-    "$@" &
-    child=$!
-    wait "$child"
-    status=$?
-    child=
-    return "$status"
-}
-
-
-find_output() {
-    awk -v kind="$1" '
-    {
-        line = $0
-        sub(/\r$/, "", line)
-        if (kind == "tex")
-            found = sub(/^[ \t]*%+[ \t]*Output:[ \t]*/, "", line)
-        else
-            found = sub(/^[ \t]*(\/\/+|\/\*+|\*+)[ \t]*Output:[ \t]*/, "", line)
-        if (!found)
-            next
-        sub(/[ \t]*(\*+\/)?[ \t]*$/, "", line)
-        print line
-        exit
-    }' "$2"
-}
-
-
-
-while getopts h opt; do
-    case $opt in
-        h) usage; exit 0 ;;
-        *) usage >&2; exit "$E_USAGE" ;;
-    esac
+for s in HUP:1 INT:2 QUIT:3 PIPE:13 TERM:15; do
+    trap "cleanup; exit $((128 + ${s#*:}))" "${s%:*}"
 done
-shift $((OPTIND - 1))
 
-[ $# -eq 1 ] || { usage >&2; exit "$E_USAGE"; }
+run() { "$@" & child=$!; wait "$child"; st=$?; child=; return "$st"; }
 
-[ -f "$1" ] || die "$E_NOSRC" "нет такого файла: $1"
-[ -r "$1" ] || die "$E_NOSRC" "нет прав на чтение: $1"
+[ $# -eq 1 ] || die 1 "использование: ${0##*/} ФАЙЛ"
+[ -f "$1" ] && [ -r "$1" ] || die 2 "нет файла или прав на чтение: $1"
+dir=$(cd -- "$(dirname -- "$1")" && pwd -P) || die 2 "нет доступа к каталогу: $1"
+src=$dir/${1##*/}
 
-
-srcdir=$(cd -- "$(dirname -- "$1")" && pwd -P) ||
-    die "$E_NOSRC" "не удалось определить каталог файла: $1"
-srcname=$(basename -- "$1")
-src=$srcdir/$srcname
-
-
-
-case $srcname in
-    *.c)                                 kind=c   ;;
-    *.cc | *.cpp | *.cxx | *.c++ | *.C)  kind=cxx ;;
-    *.tex)                               kind=tex ;;
-    *) die "$E_TYPE" "неизвестный тип файла: $srcname (ожидается .c, .cpp, .tex и т. п.)" ;;
+case $src in
+    *.c) cc=${CC:-cc} ;;
+    *.cc | *.cpp | *.cxx) cc=${CXX:-c++} ;;
+    *.tex) cc=${TEX:-pdflatex} ;;
+    *) die 3 "неизвестный тип файла: $1" ;;
 esac
 
-case $kind in
-    c)   compiler=${CC:-cc}   ;;
-    cxx) compiler=${CXX:-c++} ;;
-    tex) compiler=${TEX:-pdflatex} ;;
+out=$(awk '/^[ \t]*(\/\/|\/\*|%)[ \t]*Output:/ {
+    sub(/.*Output:[ \t]*/, ""); sub(/[ \t]*(\*\/)?[ \t\r]*$/, ""); print; exit
+}' "$src")
+case $out in
+    '' | */* | . | .. | "${src##*/}") die 4 "нет корректного комментария Output: в $1" ;;
 esac
 
-command -v "$compiler" >/dev/null 2>&1 ||
-    die "$E_NOCC" "компилятор не найден: $compiler"
+command -v "$cc" >/dev/null || die 5 "компилятор не найден: $cc"
+tmp=$(mktemp -d) || die 6 "не удалось создать временный каталог"
+export TMPDIR="$tmp"
+cd -- "$tmp" || die 6 "нет доступа к $tmp"
 
+case $src in
+    *.tex) run "$cc" -interaction=nonstopmode -halt-on-error -jobname=r "$src" >/dev/null && mv r.pdf r ;;
+    *) run "$cc" -o r "$src" ;;
+esac || die 7 "ошибка сборки: $1"
 
-
-output=$(find_output "$kind" "$src")
-
-[ -n "$output" ] ||
-    die "$E_NOOUT" "в $srcname нет комментария вида 'Output: имя_файла'"
-
-case $output in
-    */*)     die "$E_NOOUT" "имя в Output: не должно содержать '/': $output" ;;
-    . | ..)  die "$E_NOOUT" "недопустимое имя в Output: $output" ;;
-esac
-[ "$output" != "$srcname" ] ||
-    die "$E_NOOUT" "имя в Output: совпадает с исходным файлом: $output"
-
-
-
-tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/build.XXXXXX") ||
-    die "$E_TMP" "не удалось создать временный каталог"
-
-
-TMPDIR=$tmpdir
-export TMPDIR
-
-cd -- "$tmpdir" || die "$E_TMP" "не удалось перейти в $tmpdir"
-
-
-
-case $kind in
-    c)
-        
-        run "$compiler" ${CFLAGS-} -o "$tmpdir/result" "$src" ${LDFLAGS-} ||
-            die "$E_BUILD" "ошибка компиляции: $srcname"
-        ;;
-    cxx)
-       
-        run "$compiler" ${CXXFLAGS-} -o "$tmpdir/result" "$src" ${LDFLAGS-} ||
-            die "$E_BUILD" "ошибка компиляции: $srcname"
-        ;;
-    tex)
-       
-        TEXINPUTS=$srcdir:${TEXINPUTS-}
-        export TEXINPUTS
-        
-        for pass in 1 2; do
-            run "$compiler" -interaction=nonstopmode -halt-on-error \
-                -jobname=result -output-directory="$tmpdir" "$src" \
-                </dev/null >"$tmpdir/build.log" 2>&1 || {
-                tail -n 20 "$tmpdir/build.log" >&2
-                die "$E_BUILD" "ошибка компиляции: $srcname (проход $pass)"
-            }
-        done
-        mv -f -- "$tmpdir/result.pdf" "$tmpdir/result" ||
-            die "$E_BUILD" "компилятор не создал PDF: $srcname"
-        ;;
-esac
-
-[ -f "$tmpdir/result" ] || die "$E_BUILD" "компилятор не создал конечный файл"
-
-
-
-mv -f -- "$tmpdir/result" "$srcdir/$output" ||
-    die "$E_INSTALL" "не удалось записать $srcdir/$output"
-
-printf '%s: %s -> %s\n' "$prog" "$srcname" "$srcdir/$output"
-exit 0
+mv -f -- r "$dir/$out" || die 8 "не удалось записать $dir/$out"
+echo "$1 -> $dir/$out"
